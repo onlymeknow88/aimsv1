@@ -1,0 +1,1877 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import axios from 'axios';
+import { Head, usePage } from '@inertiajs/react';
+import FieldLeadershipLayout from '@FLS/Layouts/FieldLeadershipLayout';
+import DateRangeFilter, { getPresetRange } from '@/Components/DateRangeFilter';
+import {
+    Activity,
+    AlertCircle,
+    AlertTriangle,
+    BarChart3,
+    Building2,
+    Camera,
+    CheckCircle2,
+    ClipboardCheck,
+    ClipboardList,
+    Clock,
+    Download,
+    Filter,
+    HardHat,
+    MapPin,
+    MessageSquare,
+    PieChart,
+    Plus,
+    RefreshCw,
+    ShieldAlert,
+    TrendingUp,
+    Users,
+} from 'lucide-react';
+import DashboardCaptureModal from './Partials/DashboardCaptureModal';
+import { captureElementAsJpg, formatCaptureFileName } from '../Utils/dashboardCaptureHelper';
+
+import {
+    Chart as ChartJS,
+    CategoryScale,
+    LinearScale,
+    BarElement,
+    PointElement,
+    LineElement,
+    ArcElement,
+    Title,
+    Tooltip,
+    Legend,
+    Filler,
+} from 'chart.js';
+import { Chart, Bar, Doughnut } from 'react-chartjs-2';
+
+ChartJS.register(
+    CategoryScale,
+    LinearScale,
+    BarElement,
+    PointElement,
+    LineElement,
+    ArcElement,
+    Title,
+    Tooltip,
+    Legend,
+    Filler
+);
+
+// ── Colors & Design Tokens (DocumentSystem / AIMS Light Theme) ──────────────
+const THEME = {
+    primary: 'var(--primary, #153B73)',
+    cardBg: 'var(--card-bg, #ffffff)',
+    borderColor: 'var(--border-color, #e2e8f0)',
+    textPrimary: 'var(--text-primary, #0f172a)',
+    textSecondary: 'var(--text-secondary, #64748b)',
+    textMuted: '#94a3b8',
+    blue: '#2563EB',
+    amber: '#F59E0B',
+    purple: '#8B5CF6',
+    orange: '#EA580C',
+    green: '#10B981',
+    red: '#EF4444',
+    cyan: '#0284C7',
+};
+
+// ── Sembunyikan tooltip portal saat scroll ────────────────────────────────────
+if (typeof window !== 'undefined') {
+    window.addEventListener('scroll', () => {
+        const tip = document.getElementById('fls-donut-portal-tooltip');
+        if (tip) tip.style.opacity = '0';
+    }, { passive: true });
+}
+
+// ── Portal Tooltip ke document.body agar tidak tertindih / terpotong card ───────
+const getOrCreatePortalTooltip = () => {
+    if (typeof document === 'undefined') return null;
+    let tooltipEl = document.getElementById('fls-donut-portal-tooltip');
+    if (!tooltipEl) {
+        tooltipEl = document.createElement('div');
+        tooltipEl.id = 'fls-donut-portal-tooltip';
+        tooltipEl.style.position = 'fixed';
+        tooltipEl.style.pointerEvents = 'none';
+        tooltipEl.style.backgroundColor = '#0f172a';
+        tooltipEl.style.color = '#ffffff';
+        tooltipEl.style.borderRadius = '6px';
+        tooltipEl.style.padding = '5px 9px';
+        tooltipEl.style.fontSize = '11px';
+        tooltipEl.style.fontWeight = '600';
+        tooltipEl.style.whiteSpace = 'nowrap';
+        tooltipEl.style.zIndex = '999999';
+        tooltipEl.style.boxShadow = '0 6px 20px rgba(0, 0, 0, 0.35)';
+        tooltipEl.style.border = '1px solid rgba(255, 255, 255, 0.15)';
+        tooltipEl.style.transition = 'opacity 0.1s ease';
+        tooltipEl.style.opacity = '0';
+        document.body.appendChild(tooltipEl);
+    }
+    return tooltipEl;
+};
+
+// ── Custom HTML Tooltip: Tampil ke arah luar donat (tidak menutupi bagian dalam) ──
+const externalDonutTooltip = (context) => {
+    const { chart, tooltip } = context;
+    if (!chart || !chart.canvas) return;
+
+    const tooltipEl = getOrCreatePortalTooltip();
+    if (!tooltipEl) return;
+
+    if (tooltip.opacity === 0 || !tooltip.dataPoints || tooltip.dataPoints.length === 0) {
+        tooltipEl.style.opacity = '0';
+        return;
+    }
+
+    const dataPoint = tooltip.dataPoints[0];
+    const dataset = chart.data?.datasets?.[dataPoint.datasetIndex];
+    if (!dataset || dataset.isPlaceholder) {
+        tooltipEl.style.opacity = '0';
+        return;
+    }
+
+    const label = chart.data?.labels?.[dataPoint.dataIndex] || dataPoint.label || '';
+    const val = Number(dataPoint.raw ?? dataPoint.parsed ?? 0);
+    const total = dataset.data.reduce((a, b) => a + (Number(b) || 0), 0);
+    const pct = total > 0 ? ((val / total) * 100).toFixed(1) : '0';
+    const color = Array.isArray(dataset.backgroundColor)
+        ? dataset.backgroundColor[dataPoint.dataIndex]
+        : dataset.backgroundColor;
+
+    tooltipEl.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 6px;">
+            <span style="width: 7px; height: 7px; border-radius: 50%; background-color: ${color || '#2563eb'}; flex-shrink: 0;"></span>
+            <span>${label}: <strong>${val.toLocaleString('id-ID')}</strong> (${pct}%)</span>
+        </div>
+    `;
+
+    const rect = chart.canvas.getBoundingClientRect();
+    const arc = dataPoint.element || chart.getDatasetMeta(dataPoint.datasetIndex)?.data?.[dataPoint.dataIndex];
+    if (arc && typeof arc.startAngle === 'number' && typeof arc.endAngle === 'number') {
+        const midAngle = (arc.startAngle + arc.endAngle) / 2;
+        const outerR = arc.outerRadius || (Math.min(rect.width, rect.height) / 2);
+        const cx = typeof arc.x === 'number' ? arc.x : (rect.width / 2);
+        const cy = typeof arc.y === 'number' ? arc.y : (rect.height / 2);
+
+        const cos = Math.cos(midAngle);
+        const sin = Math.sin(midAngle);
+        const anchorDist = outerR + 10;
+        const anchorX = rect.left + cx + cos * anchorDist;
+        const anchorY = rect.top + cy + sin * anchorDist;
+
+        tooltipEl.style.left = `${anchorX}px`;
+        tooltipEl.style.top = `${anchorY}px`;
+
+        const tx = -50 + cos * 50;
+        const ty = -50 + sin * 50;
+        tooltipEl.style.transform = `translate(${tx}%, ${ty}%)`;
+    } else {
+        tooltipEl.style.left = `${rect.left + tooltip.caretX}px`;
+        tooltipEl.style.top = `${rect.top + tooltip.caretY}px`;
+        tooltipEl.style.transform = 'translate(-50%, -100%)';
+    }
+
+    tooltipEl.style.opacity = '1';
+};
+
+// ── Helper: Format Angka Ribuan ─────────────────────────────────────────────
+function formatNumber(num) {
+    if (num === null || num === undefined || isNaN(num)) return '0';
+    return new Intl.NumberFormat('id-ID').format(num);
+}
+
+// ── Mini Radial Progress Gauge (KTA / TTA) Light Version ────────────────────
+function RadialGauge({ pct, color = '#EA580C', size = 68, stroke = 7 }) {
+    const safePct = Math.min(100, Math.max(0, Number(pct) || 0));
+    const radius = (size - stroke) / 2;
+    const circ = 2 * Math.PI * radius;
+    const strokeDashoffset = circ - (safePct / 100) * circ;
+
+    return (
+        <div style={{ position: 'relative', width: size, height: size, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+            <svg width={size} height={size} style={{ transform: 'rotate(-90deg)' }}>
+                <circle
+                    cx={size / 2}
+                    cy={size / 2}
+                    r={radius}
+                    stroke="rgba(0, 0, 0, 0.08)"
+                    strokeWidth={stroke}
+                    fill="none"
+                />
+                <circle
+                    cx={size / 2}
+                    cy={size / 2}
+                    r={radius}
+                    stroke={color}
+                    strokeWidth={stroke}
+                    fill="none"
+                    strokeDasharray={circ}
+                    strokeDashoffset={strokeDashoffset}
+                    strokeLinecap="round"
+                    style={{ transition: 'stroke-dashoffset 0.8s ease' }}
+                />
+            </svg>
+            <span style={{ position: 'absolute', fontSize: '13px', fontWeight: 800, color: THEME.textPrimary }}>
+                {safePct}%
+            </span>
+        </div>
+    );
+}
+
+// ── Standard Light Card Wrapper (Mirip DocumentSystem) ──────────────────────
+function DashboardCard({ id, title, subtitle, rightElement, children, style = {}, noPadding = false, onCapture }) {
+    return (
+        <div
+            id={id}
+            style={{
+                backgroundColor: 'var(--card-bg, #ffffff)',
+                border: '1px solid var(--border-color, #e2e8f0)',
+                borderRadius: '12px',
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+                boxShadow: 'var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.04))',
+                ...style,
+            }}
+        >
+            {(title || rightElement || onCapture) && (
+                <div
+                    style={{
+                        padding: '16px 20px',
+                        borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                    }}
+                >
+                    <div>
+                        {title && (
+                            <h3 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary, #0f172a)', margin: 0, letterSpacing: '0.2px' }}>
+                                {title}
+                            </h3>
+                        )}
+                        {subtitle && (
+                            <p style={{ fontSize: '11px', color: 'var(--text-secondary, #64748b)', margin: '2px 0 0 0' }}>
+                                {subtitle}
+                            </p>
+                        )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {rightElement}
+                        {onCapture && (
+                            <button
+                                type="button"
+                                data-html2canvas-ignore="true"
+                                className="fls-capture-btn-hide"
+                                onClick={onCapture}
+                                title={`Capture ${title || 'Grafik'} ke JPG`}
+                                style={{
+                                    border: '1px solid #e2e8f0',
+                                    background: '#ffffff',
+                                    borderRadius: '6px',
+                                    padding: '5px 7px',
+                                    color: '#64748b',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    transition: 'all 0.15s ease',
+                                }}
+                                onMouseEnter={(e) => {
+                                    e.currentTarget.style.color = 'var(--primary, #153B73)';
+                                    e.currentTarget.style.borderColor = 'var(--primary, #153B73)';
+                                    e.currentTarget.style.backgroundColor = 'rgba(21, 59, 115, 0.04)';
+                                }}
+                                onMouseLeave={(e) => {
+                                    e.currentTarget.style.color = '#64748b';
+                                    e.currentTarget.style.borderColor = '#e2e8f0';
+                                    e.currentTarget.style.backgroundColor = '#ffffff';
+                                }}
+                            >
+                                <Camera size={13} />
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+            <div style={{ padding: noPadding ? 0 : '18px 20px', flex: 1, display: 'flex', flexDirection: 'column' }}>
+                {children}
+            </div>
+        </div>
+    );
+}
+
+export default function Index({ stats: serverStats = {}, isSystemAdmin: propIsSystemAdmin, canCapture: propCanCapture }) {
+    const { props: pageProps } = usePage();
+    const isSystemAdmin = propIsSystemAdmin ?? pageProps?.isSystemAdmin ?? pageProps?.canCapture ?? false;
+    const userCanCapture = Boolean(isSystemAdmin || propCanCapture);
+
+    const defaultRange = getPresetRange('1month');
+    const [isMobile, setIsMobile] = useState(false);
+    const [loading, setLoading] = useState(false);
+    const [captureModalOpen, setCaptureModalOpen] = useState(false);
+    const [filterPreset, setFilterPreset] = useState('1month');
+
+    const handleQuickCapture = async (elementId, title) => {
+        if (!userCanCapture) return;
+        try {
+            await captureElementAsJpg(elementId, formatCaptureFileName(title));
+        } catch (err) {
+            console.error('Gagal capture JPG:', err);
+            alert('Gagal mengambil gambar: ' + (err?.message || 'Terjadi kesalahan'));
+        }
+    };
+
+    const getCaptureHandler = (elementId, title) => {
+        return userCanCapture ? () => handleQuickCapture(elementId, title) : undefined;
+    };
+    const [filterStartDate, setFilterStartDate] = useState(defaultRange.startDate);
+    const [filterEndDate, setFilterEndDate] = useState(defaultRange.endDate);
+    const [selectedDepartment, setSelectedDepartment] = useState('');
+    const [selectedCompany, setSelectedCompany] = useState('');
+    const [personnelTab, setPersonnelTab] = useState('semua'); // 'semua' | 'pto' | 'ttt' | 'hr'
+    const [locationTab, setLocationTab] = useState('semua'); // 'semua' | 'pto' | 'ttt' | 'hr'
+    const [departmentTab, setDepartmentTab] = useState('semua'); // 'semua' | 'pto' | 'ttt' | 'hr'
+    const [companyTab, setCompanyTab] = useState('semua'); // 'semua' | 'pto' | 'ttt' | 'hr'
+    const [riskTab, setRiskTab] = useState('semua'); // 'semua' | 'pto' | 'ttt' | 'hr'
+
+    // Dashboard Data State - 100% Real Database Data
+    const [overview, setOverview] = useState({
+        kpi: {
+            total_activities: serverStats.total ?? 0,
+            total_trend: 0,
+            pto: serverStats.pto ?? 0,
+            pto_trend: 0,
+            ttt: serverStats.ttt ?? 0,
+            ttt_trend: 0,
+            hr: serverStats.hr ?? 0,
+            hr_trend: 0,
+            kta: 0,
+            kta_pct: 0,
+            tta: 0,
+            tta_pct: 0,
+        },
+        activity_distribution: {
+            total: 0,
+            items: [
+                { label: 'PTO', count: 0, pct: 0, color: THEME.blue },
+                { label: 'TTT', count: 0, pct: 0, color: THEME.amber },
+                { label: 'HR',  count: 0, pct: 0, color: THEME.purple },
+            ],
+        },
+        monthly_trend: {
+            labels: ['Jan', 'Feb', 'Mar', 'Apr', 'Mai', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Des'],
+            activities: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kta: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            tta: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        },
+        findings_status: {
+            total: 0,
+            items: [
+                { label: 'Closed',  count: 0, pct: 0, color: THEME.green },
+                { label: 'Open',    count: 0, pct: 0, color: THEME.blue },
+                { label: 'Overdue', count: 0, pct: 0, color: THEME.red },
+            ],
+        },
+        top_personnel: [],
+        top_locations: [],
+        top_departments: [],
+        top_companies: [],
+        risk_categories: [],
+        risk_levels: [],
+        top_kta: [],
+        top_tta: [],
+    });
+
+    // Resize listener for responsive layout
+    useEffect(() => {
+        const handleResize = () => setIsMobile(window.innerWidth <= 1024);
+        handleResize();
+        window.addEventListener('resize', handleResize);
+        return () => window.removeEventListener('resize', handleResize);
+    }, []);
+
+    // Fetch Dashboard Analytics Overview
+    const fetchOverview = useCallback(async () => {
+        setLoading(true);
+        try {
+            const params = {};
+            if (filterPreset) params.preset = filterPreset;
+            if (filterStartDate) params.start_date = filterStartDate;
+            if (filterEndDate) params.end_date = filterEndDate;
+            if (selectedDepartment) params.department_id = selectedDepartment;
+            if (selectedCompany) params.company_id = selectedCompany;
+
+            const res = await axios.get('/api/field-leadership/dashboard-overview', { params });
+            if (res.data?.result) {
+                setOverview(res.data.result);
+            }
+        } catch (err) {
+            console.error('Error fetching dashboard overview:', err);
+        } finally {
+            setLoading(false);
+        }
+    }, [filterPreset, filterStartDate, filterEndDate, selectedDepartment, selectedCompany]);
+
+    useEffect(() => {
+        fetchOverview();
+    }, [fetchOverview]);
+
+    // Filter Top Personnel by active tab
+    const filteredPersonnel = useMemo(() => {
+        const list = [...(overview.top_personnel || [])];
+        if (personnelTab === 'pto') {
+            return list.sort((a, b) => (b.pto || 0) - (a.pto || 0));
+        }
+        if (personnelTab === 'ttt') {
+            return list.sort((a, b) => (b.ttt || 0) - (a.ttt || 0));
+        }
+        if (personnelTab === 'hr') {
+            return list.sort((a, b) => (b.hr || 0) - (a.hr || 0));
+        }
+        return list.sort((a, b) => (b.total || 0) - (a.total || 0));
+    }, [overview.top_personnel, personnelTab]);
+
+    // Filter Top Locations by active tab
+    const filteredLocations = useMemo(() => {
+        const list = [...(overview.top_locations || [])];
+        if (locationTab === 'pto') {
+            return list.sort((a, b) => (b.pto || 0) - (a.pto || 0));
+        }
+        if (locationTab === 'ttt') {
+            return list.sort((a, b) => (b.ttt || 0) - (a.ttt || 0));
+        }
+        if (locationTab === 'hr') {
+            return list.sort((a, b) => (b.hr || 0) - (a.hr || 0));
+        }
+        return list.sort((a, b) => (b.total || 0) - (a.total || 0));
+    }, [overview.top_locations, locationTab]);
+
+    // Filter Top Departments by active tab
+    const filteredDepartments = useMemo(() => {
+        const list = [...(overview.top_departments || [])];
+        if (departmentTab === 'pto') {
+            return list.sort((a, b) => (b.pto || 0) - (a.pto || 0));
+        }
+        if (departmentTab === 'ttt') {
+            return list.sort((a, b) => (b.ttt || 0) - (a.ttt || 0));
+        }
+        if (departmentTab === 'hr') {
+            return list.sort((a, b) => (b.hr || 0) - (a.hr || 0));
+        }
+        return list.sort((a, b) => (b.total || 0) - (a.total || 0));
+    }, [overview.top_departments, departmentTab]);
+
+    // Filter Top Companies by active tab
+    const filteredCompanies = useMemo(() => {
+        const list = [...(overview.top_companies || [])];
+        if (companyTab === 'pto') {
+            return list.sort((a, b) => (b.pto || 0) - (a.pto || 0));
+        }
+        if (companyTab === 'ttt') {
+            return list.sort((a, b) => (b.ttt || 0) - (a.ttt || 0));
+        }
+        if (companyTab === 'hr') {
+            return list.sort((a, b) => (b.hr || 0) - (a.hr || 0));
+        }
+        return list.sort((a, b) => (b.total || 0) - (a.total || 0));
+    }, [overview.top_companies, companyTab]);
+
+    // Donut Chart: Distribusi Aktivitas
+    const activityDistData = useMemo(() => {
+        const items = overview.activity_distribution?.items || [];
+        const hasData = items.some(i => (i.count || 0) > 0);
+        return {
+            labels: items.map(i => i.label),
+            datasets: [
+                {
+                    data: hasData ? items.map(i => i.count) : [1],
+                    backgroundColor: hasData ? items.map(i => i.color || THEME.blue) : ['#e2e8f0'],
+                    borderColor: '#ffffff',
+                    borderWidth: 2,
+                    hoverOffset: hasData ? 6 : 0,
+                    isPlaceholder: !hasData,
+                },
+            ],
+        };
+    }, [overview.activity_distribution]);
+
+    // Donut Chart: Status Tindak Lanjut
+    const findingsStatusData = useMemo(() => {
+        const items = overview.findings_status?.items || [];
+        const hasData = items.some(i => (i.count || 0) > 0);
+        return {
+            labels: items.map(i => i.label),
+            datasets: [
+                {
+                    data: hasData ? items.map(i => i.count) : [1],
+                    backgroundColor: hasData ? items.map(i => i.color || THEME.green) : ['#e2e8f0'],
+                    borderColor: '#ffffff',
+                    borderWidth: 2,
+                    hoverOffset: hasData ? 6 : 0,
+                    isPlaceholder: !hasData,
+                },
+            ],
+        };
+    }, [overview.findings_status]);
+
+    // Combo Chart: Tren Aktivitas & Temuan
+    const trendChartData = useMemo(() => {
+        const trend = overview.monthly_trend || { labels: [], activities: [], kta: [], tta: [] };
+        return {
+            labels: trend.labels,
+            datasets: [
+                {
+                    type: 'line',
+                    label: 'Total Aktivitas',
+                    data: trend.activities,
+                    borderColor: '#0284C7',
+                    backgroundColor: 'rgba(2, 132, 199, 0.12)',
+                    borderWidth: 2.5,
+                    fill: true,
+                    tension: 0.35,
+                    pointRadius: 3,
+                    pointHoverRadius: 6,
+                    pointBackgroundColor: '#0284C7',
+                    order: 1,
+                },
+                {
+                    type: 'bar',
+                    label: 'KTA',
+                    data: trend.kta,
+                    backgroundColor: THEME.orange,
+                    borderRadius: 3,
+                    barPercentage: 0.65,
+                    categoryPercentage: 0.8,
+                    maxBarThickness: 18,
+                    order: 2,
+                },
+                {
+                    type: 'bar',
+                    label: 'TTA',
+                    data: trend.tta,
+                    backgroundColor: THEME.purple,
+                    borderRadius: 3,
+                    barPercentage: 0.65,
+                    categoryPercentage: 0.8,
+                    maxBarThickness: 18,
+                    order: 3,
+                },
+            ],
+        };
+    }, [overview.monthly_trend]);
+
+    // Chart: Top 10 Jenis KTA (Horizontal Bar)
+    const topKtaData = useMemo(() => {
+        const items = overview.top_kta || [];
+        return {
+            labels: items.map(i => i.code ? `${i.code} — ${i.name}` : i.name),
+            datasets: [
+                {
+                    label: 'Temuan KTA',
+                    data: items.map(i => i.series1 || i.total || 0),
+                    backgroundColor: THEME.orange,
+                    borderRadius: 4,
+                    barPercentage: 0.65,
+                    categoryPercentage: 0.8,
+                    maxBarThickness: 18,
+                },
+            ],
+        };
+    }, [overview.top_kta]);
+
+    // Chart: Top 10 Jenis TTA (Horizontal Bar)
+    const topTtaData = useMemo(() => {
+        const items = overview.top_tta || [];
+        return {
+            labels: items.map(i => i.code ? `${i.code} — ${i.name}` : i.name),
+            datasets: [
+                {
+                    label: 'Temuan TTA',
+                    data: items.map(i => i.series1 || i.total || 0),
+                    backgroundColor: THEME.purple,
+                    borderRadius: 4,
+                    barPercentage: 0.65,
+                    categoryPercentage: 0.8,
+                    maxBarThickness: 18,
+                },
+            ],
+        };
+    }, [overview.top_tta]);
+
+    // Chart: Tingkat Risiko (Horizontal Bar - Rendah, Menengah, Tinggi, Kritis)
+    const riskLevelsData = useMemo(() => {
+        const defaultLevels = [
+            { code: 'L', name: 'Risiko Rendah',   total: 0, pto: 0, ttt: 0, hr: 0, color: '#10b981' },
+            { code: 'M', name: 'Risiko Menengah', total: 0, pto: 0, ttt: 0, hr: 0, color: '#f59e0b' },
+            { code: 'H', name: 'Risiko Tinggi',   total: 0, pto: 0, ttt: 0, hr: 0, color: '#f97316' },
+            { code: 'C', name: 'Risiko Kritis',   total: 0, pto: 0, ttt: 0, hr: 0, color: '#ef4444' },
+        ];
+        const raw = overview.risk_levels && overview.risk_levels.length > 0 ? overview.risk_levels : defaultLevels;
+        // Exclude Not Applicable / N/A
+        const items = raw.filter(i => i.code !== 'N/A' && i.name !== 'Not Applicable');
+        const isAll = riskTab === 'semua';
+        return {
+            labels: items.map(i => i.name),
+            datasets: [
+                {
+                    label: 'Jumlah Temuan',
+                    data: items.map(i => (isAll ? (i.total || 0) : (i[riskTab] || 0))),
+                    backgroundColor: items.map(i => i.color || '#3b82f6'),
+                    borderRadius: 4,
+                    barPercentage: 0.65,
+                    categoryPercentage: 0.8,
+                    maxBarThickness: 18,
+                },
+            ],
+        };
+    }, [overview.risk_levels, riskTab]);
+
+    // Light Tooltip Options (Matching DocumentSystem style)
+    const lightTooltip = {
+        backgroundColor: '#10233F',
+        titleFont: { size: 11, family: 'Inter', weight: 'bold' },
+        bodyFont: { size: 10, family: 'Inter' },
+        padding: 8,
+        cornerRadius: 6,
+    };
+
+    // Common Doughnut Options
+    const doughnutOptions = {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '72%',
+        layout: {
+            padding: 6,
+        },
+        plugins: {
+            legend: { display: false },
+            tooltip: {
+                enabled: false,
+                external: externalDonutTooltip,
+            },
+        },
+        animation: { duration: 600, easing: 'easeInOutQuart' },
+    };
+
+    // Common Bar & Combo Options
+    const comboOptions = {
+        responsive: true,
+        maintainAspectRatio: false,
+        layout: {
+            padding: {
+                top: 16,
+                right: 16,
+                bottom: 6,
+                left: 6,
+            },
+        },
+        plugins: {
+            legend: { display: false },
+            tooltip: lightTooltip,
+        },
+        scales: {
+            x: {
+                grid: { display: false },
+                ticks: { color: '#64748b', font: { size: 10 }, padding: 6 },
+            },
+            y: {
+                beginAtZero: true,
+                grace: '15%',
+                grid: { color: '#f1f5f9' },
+                ticks: { precision: 0, color: '#64748b', font: { size: 10 }, padding: 6 },
+            },
+        },
+    };
+
+    const horizontalBarOptions = {
+        responsive: true,
+        maintainAspectRatio: false,
+        indexAxis: 'y',
+        layout: {
+            padding: {
+                top: 8,
+                right: 24,
+                bottom: 8,
+                left: 4,
+            },
+        },
+        maxBarThickness: 18,
+        barPercentage: 0.65,
+        categoryPercentage: 0.8,
+        plugins: {
+            legend: { display: false },
+            tooltip: lightTooltip,
+        },
+        scales: {
+            x: {
+                beginAtZero: true,
+                grace: '10%',
+                grid: { color: '#f1f5f9' },
+                ticks: { precision: 0, color: '#64748b', font: { size: 10 }, padding: 6 },
+            },
+            y: {
+                grid: { display: false },
+                ticks: {
+                    color: '#64748b',
+                    font: { size: 10 },
+                    padding: 8,
+                    callback: function(val) {
+                        const label = this.getLabelForValue(val);
+                        return typeof label === 'string' && label.length > 35 ? label.slice(0, 35) + '…' : label;
+                    },
+                },
+            },
+        },
+    };
+
+    const riskBarOptions = {
+        responsive: true,
+        maintainAspectRatio: false,
+        indexAxis: 'y',
+        layout: {
+            padding: {
+                top: 8,
+                right: 24,
+                bottom: 8,
+                left: 4,
+            },
+        },
+        maxBarThickness: 18,
+        barPercentage: 0.65,
+        categoryPercentage: 0.8,
+        plugins: {
+            legend: { display: false },
+            tooltip: lightTooltip,
+        },
+        scales: {
+            x: {
+                beginAtZero: true,
+                grace: '10%',
+                grid: { color: '#f1f5f9' },
+                ticks: { precision: 0, color: '#64748b', font: { size: 10 }, padding: 6 },
+            },
+            y: {
+                grid: { display: false },
+                ticks: {
+                    color: '#334155',
+                    font: { size: 11, weight: '600' },
+                    padding: 8,
+                },
+            },
+        },
+    };
+
+    const kpi = overview.kpi || {};
+
+    // Stat Cards Configuration (Light Pastel Gradients like DocumentSystem)
+    const statCards = [
+        {
+            title: 'Total Aktivitas',
+            count: kpi.total_activities,
+            trend: kpi.total_trend ?? 0,
+            subtitle: 'vs thn lalu',
+            icon: ClipboardList,
+            bg: 'linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%)',
+            border: '#bfdbfe',
+            titleColor: '#1e40af',
+            countColor: '#1d4ed8',
+            iconBg: '#2563eb',
+            badgeBg: '#ffffff',
+            badgeColor: '#1d4ed8',
+            badgeBorder: '#93c5fd',
+            isGauge: false,
+            href: '/field-leadership',
+        },
+        {
+            title: 'PTO',
+            count: kpi.pto,
+            trend: kpi.pto_trend ?? 0,
+            subtitle: 'vs thn lalu',
+            icon: ClipboardCheck,
+            bg: 'linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%)',
+            border: '#bbf7d0',
+            titleColor: '#166534',
+            countColor: '#15803d',
+            iconBg: '#16a34a',
+            badgeBg: '#ffffff',
+            badgeColor: '#15803d',
+            badgeBorder: '#86efac',
+            isGauge: false,
+            href: '/field-leadership?type=Planned+Task+Observation',
+        },
+        {
+            title: 'TTT',
+            count: kpi.ttt,
+            trend: kpi.ttt_trend ?? 0,
+            subtitle: 'vs thn lalu',
+            icon: MessageSquare,
+            bg: 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)',
+            border: '#fde68a',
+            titleColor: '#92400e',
+            countColor: '#b45309',
+            iconBg: '#f59e0b',
+            badgeBg: '#ffffff',
+            badgeColor: '#b45309',
+            badgeBorder: '#fcd34d',
+            isGauge: false,
+            href: '/field-leadership?type=Take+Time+Talk',
+        },
+        {
+            title: 'HR',
+            count: kpi.hr,
+            trend: kpi.hr_trend ?? 0,
+            subtitle: 'vs thn lalu',
+            icon: ShieldAlert,
+            bg: 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%)',
+            border: '#ddd6fe',
+            titleColor: '#5b21b6',
+            countColor: '#6d28d9',
+            iconBg: '#8b5cf6',
+            badgeBg: '#ffffff',
+            badgeColor: '#6d28d9',
+            badgeBorder: '#c4b5fd',
+            isGauge: false,
+            href: '/field-leadership?type=Hazard+Report',
+        },
+        {
+            title: 'KTA',
+            count: kpi.kta,
+            pct: kpi.kta_pct ?? 0,
+            subtitle: 'Kondisi Tidak Aman',
+            bg: 'linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%)',
+            border: '#fed7aa',
+            titleColor: '#9a3412',
+            countColor: '#c2410c',
+            gaugeColor: '#ea580c',
+            isGauge: true,
+            href: '/field-leadership/risks?type=KTA',
+        },
+        {
+            title: 'TTA',
+            count: kpi.tta,
+            pct: kpi.tta_pct ?? 0,
+            subtitle: 'Tindakan Tidak Aman',
+            bg: 'linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%)',
+            border: '#fecaca',
+            titleColor: '#991b1b',
+            countColor: '#b91c1c',
+            gaugeColor: '#dc2626',
+            isGauge: true,
+            href: '/field-leadership/risks?type=TTA',
+        },
+    ];
+
+    return (
+        <FieldLeadershipLayout>
+            <Head title="Field Leadership Dashboard" />
+
+            {/* ── Top Header & Filter Bar (Sticky di atas saat scroll) ─────── */}
+            <div
+                style={{
+                    position: 'sticky',
+                    top: '60px',
+                    zIndex: 40,
+                    backgroundColor: 'rgba(248, 250, 252, 0.98)',
+                    backdropFilter: 'blur(8px)',
+                    WebkitBackdropFilter: 'blur(8px)',
+                    marginLeft: isMobile ? '-16px' : '-24px',
+                    marginRight: isMobile ? '-16px' : '-24px',
+                    paddingLeft: isMobile ? '16px' : '24px',
+                    paddingRight: isMobile ? '16px' : '24px',
+                    paddingTop: '12px',
+                    paddingBottom: '12px',
+                    borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
+                    marginBottom: '24px',
+                    display: 'flex',
+                    flexDirection: isMobile ? 'column' : 'row',
+                    justifyContent: 'space-between',
+                    alignItems: isMobile ? 'flex-start' : 'center',
+                    gap: '12px',
+                }}
+            >
+                {/* Sisi Kiri: Judul Halaman & Subtitle */}
+                <div>
+                    <h1 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--primary, #153B73)', margin: 0, letterSpacing: '-0.3px', whiteSpace: 'nowrap' }}>
+                        Field Leadership
+                    </h1>
+                    <p style={{ color: 'var(--text-secondary, #64748b)', fontSize: '11px', marginTop: '2px', margin: 0 }}>
+                        Dashboard eksekutif kinerja observasi lapangan, kepemimpinan keselamatan, dan mitigasi temuan KTA/TTA.
+                    </p>
+                </div>
+
+                {/* Sisi Kanan: Toolbar Filter & Tombol Aksi (1 Baris Ringkas & Sejajar) */}
+                <div
+                    style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexShrink: 0,
+                    }}
+                >
+                    <DateRangeFilter
+                        preset={filterPreset}
+                        startDate={filterStartDate}
+                        endDate={filterEndDate}
+                        onChange={({ preset, startDate, endDate }) => {
+                            setFilterPreset(preset);
+                            setFilterStartDate(startDate);
+                            setFilterEndDate(endDate);
+                        }}
+                    />
+
+                    {/* Filter Department */}
+                    <select
+                        value={selectedDepartment}
+                        onChange={(e) => setSelectedDepartment(e.target.value)}
+                        style={{
+                            height: '36px',
+                            padding: '0 8px',
+                            borderRadius: '8px',
+                            border: '1px solid var(--border-color, #cbd5e1)',
+                            backgroundColor: 'var(--card-bg, #ffffff)',
+                            color: 'var(--text-primary, #0f172a)',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            outline: 'none',
+                            cursor: 'pointer',
+                            maxWidth: '160px',
+                        }}
+                        title="Filter Berdasarkan Department"
+                    >
+                        <option value="">Semua Department</option>
+                        {(overview.departments || []).map((d) => (
+                            <option key={d.id} value={d.id}>
+                                {d.name}
+                            </option>
+                        ))}
+                    </select>
+
+                    {/* Filter Perusahaan */}
+                    <select
+                        value={selectedCompany}
+                        onChange={(e) => setSelectedCompany(e.target.value)}
+                        style={{
+                            height: '36px',
+                            padding: '0 8px',
+                            borderRadius: '8px',
+                            border: '1px solid var(--border-color, #cbd5e1)',
+                            backgroundColor: 'var(--card-bg, #ffffff)',
+                            color: 'var(--text-primary, #0f172a)',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            outline: 'none',
+                            cursor: 'pointer',
+                            maxWidth: '160px',
+                        }}
+                        title="Filter Berdasarkan Perusahaan"
+                    >
+                        <option value="">Semua Perusahaan</option>
+                        {(overview.companies || []).map((c) => (
+                            <option key={c.id} value={c.id}>
+                                {c.company_name}
+                            </option>
+                        ))}
+                    </select>
+
+                    {/* Reset Button */}
+                    {(filterPreset !== '1month' || selectedDepartment || selectedCompany) && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const r = getPresetRange('1month');
+                                setFilterPreset('1month');
+                                setFilterStartDate(r.startDate);
+                                setFilterEndDate(r.endDate);
+                                setSelectedDepartment('');
+                                setSelectedCompany('');
+                            }}
+                            style={{
+                                height: '36px',
+                                padding: '0 10px',
+                                borderRadius: '8px',
+                                border: '1px solid #fecaca',
+                                backgroundColor: '#fee2e2',
+                                color: '#991b1b',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                            }}
+                        >
+                            Reset
+                        </button>
+                    )}
+
+                    {/* Refresh Button */}
+                    <button
+                        type="button"
+                        onClick={fetchOverview}
+                        disabled={loading}
+                        style={{
+                            height: '36px',
+                            backgroundColor: 'var(--card-bg, #ffffff)',
+                            color: 'var(--text-secondary, #64748b)',
+                            border: '1px solid var(--border-color, #cbd5e1)',
+                            borderRadius: '8px',
+                            padding: '0 10px',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                        }}
+                        title="Segarkan Data"
+                    >
+                        <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                    </button>
+
+                    {/* Capture JPG Button - Khusus role System Admin modul Field Leadership */}
+                    {userCanCapture && (
+                        <button
+                            type="button"
+                            onClick={() => setCaptureModalOpen(true)}
+                            title="Capture grafik atau seluruh dashboard ke format JPG"
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                backgroundColor: '#ffffff',
+                                color: 'var(--primary, #153B73)',
+                                border: '1.5px solid var(--primary, #153B73)',
+                                borderRadius: '8px',
+                                padding: '0 12px',
+                                height: '36px',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                boxShadow: 'var(--shadow-sm, 0 1px 2px rgba(0,0,0,0.05))',
+                                whiteSpace: 'nowrap',
+                                flexShrink: 0,
+                                transition: 'all 0.15s ease',
+                            }}
+                            onMouseEnter={(e) => {
+                                e.currentTarget.style.backgroundColor = 'rgba(21, 59, 115, 0.05)';
+                            }}
+                            onMouseLeave={(e) => {
+                                e.currentTarget.style.backgroundColor = '#ffffff';
+                            }}
+                        >
+                            <Camera size={14} />
+                            <span>Capture JPG</span>
+                        </button>
+                    )}
+
+                    {/* Buat Observasi Button (CTA Utama) */}
+                    <a
+                        href="/field-leadership/create"
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            backgroundColor: 'var(--primary, #153B73)',
+                            color: '#ffffff',
+                            textDecoration: 'none',
+                            borderRadius: '8px',
+                            padding: '0 14px',
+                            height: '36px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            boxShadow: '0 2px 4px rgba(21, 59, 115, 0.2)',
+                            whiteSpace: 'nowrap',
+                            flexShrink: 0,
+                            transition: 'opacity 0.2s',
+                        }}
+                    >
+                        <Plus size={15} />
+                        <span>Observasi Baru</span>
+                    </a>
+                </div>
+            </div>
+
+            {/* Kontainer Utama Dashboard yang Dapat Di-Capture Utuh */}
+            <div id="fls-dashboard-content">
+                {/* ── ROW 1: 6 STAT / KPI CARDS (Mirip DocumentSystem StatCards) ─ */}
+                <div
+                    id="card-kpi-summary"
+                    style={{
+                        display: 'grid',
+                        gridTemplateColumns: isMobile ? '1fr' : 'repeat(6, 1fr)',
+                        gap: '14px',
+                        marginBottom: '24px',
+                    }}
+                >
+                {statCards.map((card, idx) => {
+                    const IconComp = card.icon;
+
+                    if (card.isGauge) {
+                        return (
+                            <a
+                                key={idx}
+                                href={card.href}
+                                style={{
+                                    textDecoration: 'none',
+                                    background: card.bg,
+                                    border: `1.5px solid ${card.border}`,
+                                    borderRadius: '12px',
+                                    padding: '16px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '10px',
+                                    boxShadow: '0 2px 4px rgba(0,0,0,0.02)',
+                                    transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                                }}
+                                onMouseEnter={e => e.currentTarget.style.transform = 'translateY(-2px)'}
+                                onMouseLeave={e => e.currentTarget.style.transform = 'translateY(0)'}
+                            >
+                                <div>
+                                    <span style={{ fontSize: '10.5px', color: card.titleColor, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.4px', display: 'block' }}>
+                                        {card.title}
+                                    </span>
+                                    <h3 style={{ fontSize: '24px', fontWeight: 900, color: card.countColor, margin: '4px 0 0 0', lineHeight: 1 }}>
+                                        {formatNumber(card.count)}
+                                    </h3>
+                                    <span style={{ fontSize: '10px', color: card.titleColor, opacity: 0.85, marginTop: '4px', display: 'block', fontWeight: 600 }}>
+                                        {card.subtitle}
+                                    </span>
+                                </div>
+                                <RadialGauge pct={card.pct} color={card.gaugeColor} />
+                            </a>
+                        );
+                    }
+
+                    return (
+                        <a
+                            key={idx}
+                            href={card.href}
+                            style={{
+                                textDecoration: 'none',
+                                background: card.bg,
+                                border: `1.5px solid ${card.border}`,
+                                borderRadius: '12px',
+                                padding: '16px',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                justifyContent: 'space-between',
+                                gap: '8px',
+                                boxShadow: '0 2px 4px rgba(0,0,0,0.02)',
+                                transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                            }}
+                            onMouseEnter={e => e.currentTarget.style.transform = 'translateY(-2px)'}
+                            onMouseLeave={e => e.currentTarget.style.transform = 'translateY(0)'}
+                        >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <span style={{ fontSize: '10.5px', color: card.titleColor, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                                    {card.title}
+                                </span>
+                                <div style={{ padding: '6px', borderRadius: '7px', backgroundColor: card.iconBg, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}>
+                                    <IconComp size={14} />
+                                </div>
+                            </div>
+                            <div style={{ margin: '4px 0 0 0' }}>
+                                <h3 style={{ fontSize: '24px', fontWeight: 900, color: card.countColor, margin: 0, lineHeight: 1 }}>
+                                    {formatNumber(card.count)}
+                                </h3>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ fontSize: '10px', fontWeight: 800, color: card.badgeColor, backgroundColor: card.badgeBg, border: `1px solid ${card.badgeBorder}`, padding: '1px 6px', borderRadius: '999px', display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+                                    <TrendingUp size={10} /> +{card.trend}%
+                                </span>
+                                <span style={{ fontSize: '10px', color: card.titleColor, opacity: 0.8 }}>{card.subtitle}</span>
+                            </div>
+                        </a>
+                    );
+                })}
+            </div>
+
+            {/* ── ROW 2: 3 VISUAL CHARTS ────────────────────────────────── */}
+            <div
+                style={{
+                    display: 'grid',
+                    gridTemplateColumns: isMobile ? '1fr' : '1fr 1.8fr 1fr',
+                    gap: '16px',
+                    marginBottom: '24px',
+                }}
+            >
+                {/* Visual 1: Distribusi Aktivitas */}
+                <DashboardCard
+                    id="card-activity-dist"
+                    title="Distribusi Aktivitas"
+                    subtitle="Proporsi observasi menurut jenis program"
+                    onCapture={getCaptureHandler('card-activity-dist', 'Distribusi Aktivitas')}
+                >
+                    <div
+                        style={{ position: 'relative', height: '180px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                        onMouseLeave={() => {
+                            const tip = document.getElementById('fls-donut-portal-tooltip');
+                            if (tip) tip.style.opacity = '0';
+                        }}
+                    >
+                        <Doughnut data={activityDistData} options={doughnutOptions} />
+                        <div style={{ position: 'absolute', textAlign: 'center', pointerEvents: 'none' }}>
+                            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-primary, #0f172a)', lineHeight: 1 }}>
+                                {formatNumber(overview.activity_distribution?.total || kpi.total_activities)}
+                            </div>
+                            <div style={{ fontSize: '9px', fontWeight: 600, color: 'var(--text-secondary, #64748b)', textTransform: 'uppercase', marginTop: '3px' }}>
+                                Total Aktivitas
+                            </div>
+                        </div>
+                    </div>
+                    {/* Legend items */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginTop: '16px' }}>
+                        {(overview.activity_distribution?.items || []).map((item, idx) => (
+                            <div
+                                key={idx}
+                                style={{
+                                    backgroundColor: '#f8fafc',
+                                    border: '1px solid var(--border-color, #e2e8f0)',
+                                    borderRadius: '8px',
+                                    padding: '8px',
+                                    textAlign: 'center',
+                                }}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', marginBottom: '2px' }}>
+                                    <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: item.color }} />
+                                    <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-secondary, #64748b)' }}>{item.label}</span>
+                                </div>
+                                <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary, #0f172a)' }}>
+                                    {formatNumber(item.count)}
+                                </div>
+                                <span style={{ fontSize: '9px', color: '#94a3b8' }}>{item.pct}%</span>
+                            </div>
+                        ))}
+                    </div>
+                </DashboardCard>
+
+                {/* Visual 2: Tren Aktivitas & Temuan (Combo Chart) */}
+                <DashboardCard
+                    id="card-monthly-trend"
+                    title="Tren Aktivitas & Temuan"
+                    subtitle="Aktivitas bulanan vs jumlah temuan KTA & TTA"
+                    onCapture={getCaptureHandler('card-monthly-trend', 'Tren Aktivitas & Temuan')}
+                    rightElement={
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', fontSize: '11px', color: 'var(--text-secondary, #64748b)' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                <span style={{ width: '10px', height: '3px', backgroundColor: '#0284C7', borderRadius: '2px' }} />
+                                <span>Total Aktivitas</span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                <span style={{ width: '8px', height: '8px', backgroundColor: THEME.orange, borderRadius: '2px' }} />
+                                <span>KTA</span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                <span style={{ width: '8px', height: '8px', backgroundColor: THEME.purple, borderRadius: '2px' }} />
+                                <span>TTA</span>
+                            </div>
+                        </div>
+                    }
+                >
+                    <div style={{ height: '230px', position: 'relative' }}>
+                        <Chart type="bar" data={trendChartData} options={comboOptions} />
+                    </div>
+                </DashboardCard>
+
+                {/* Visual 3: Status Tindak Lanjut */}
+                <DashboardCard
+                    id="card-findings-status"
+                    title="Status Tindak Lanjut"
+                    subtitle="Penyelesaian temuan risiko lapangan"
+                    onCapture={getCaptureHandler('card-findings-status', 'Status Tindak Lanjut')}
+                >
+                    <div
+                        style={{ position: 'relative', height: '180px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                        onMouseLeave={() => {
+                            const tip = document.getElementById('fls-donut-portal-tooltip');
+                            if (tip) tip.style.opacity = '0';
+                        }}
+                    >
+                        <Doughnut data={findingsStatusData} options={doughnutOptions} />
+                        <div style={{ position: 'absolute', textAlign: 'center', pointerEvents: 'none' }}>
+                            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-primary, #0f172a)', lineHeight: 1 }}>
+                                {formatNumber(overview.findings_status?.total || 0)}
+                            </div>
+                            <div style={{ fontSize: '9px', fontWeight: 600, color: 'var(--text-secondary, #64748b)', textTransform: 'uppercase', marginTop: '3px' }}>
+                                Total Temuan
+                            </div>
+                        </div>
+                    </div>
+                    {/* Legend items */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginTop: '16px' }}>
+                        {(overview.findings_status?.items || []).map((item, idx) => (
+                            <div
+                                key={idx}
+                                style={{
+                                    backgroundColor: '#f8fafc',
+                                    border: '1px solid var(--border-color, #e2e8f0)',
+                                    borderRadius: '8px',
+                                    padding: '8px',
+                                    textAlign: 'center',
+                                }}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', marginBottom: '2px' }}>
+                                    <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: item.color }} />
+                                    <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-secondary, #64748b)' }}>{item.label}</span>
+                                </div>
+                                <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary, #0f172a)' }}>
+                                    {formatNumber(item.count)}
+                                </div>
+                                <span style={{ fontSize: '9px', color: '#94a3b8' }}>{item.pct}%</span>
+                            </div>
+                        ))}
+                    </div>
+                </DashboardCard>
+            </div>
+
+            {/* ── ROW 3: TOP 10 PERUSAHAAN, LOKASI & DEPARTEMEN ──────────── */}
+            <div
+                style={{
+                    display: 'grid',
+                    gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr 1fr',
+                    gap: '16px',
+                    marginBottom: '24px',
+                }}
+            >
+                {/* Top 10 Perusahaan */}
+                <DashboardCard
+                    id="card-top-companies"
+                    title="Top 10 Perusahaan"
+                    subtitle={companyTab === 'semua' ? 'Volume observasi lapangan per perusahaan' : `Peringkat observasi ${companyTab.toUpperCase()} per perusahaan`}
+                    onCapture={getCaptureHandler('card-top-companies', 'Top 10 Perusahaan')}
+                    rightElement={
+                        <div style={{ display: 'flex', gap: '3px', backgroundColor: 'var(--border-color, #E2E8F0)', padding: '2px', borderRadius: '7px' }}>
+                            {['semua', 'pto', 'ttt', 'hr'].map(tab => (
+                                <button
+                                    key={tab}
+                                    type="button"
+                                    onClick={() => setCompanyTab(tab)}
+                                    style={{
+                                        border: 'none',
+                                        borderRadius: '5px',
+                                        padding: '4px 8px',
+                                        fontSize: '10px',
+                                        fontWeight: 700,
+                                        textTransform: 'uppercase',
+                                        cursor: 'pointer',
+                                        backgroundColor: companyTab === tab ? '#ffffff' : 'transparent',
+                                        color: companyTab === tab ? 'var(--primary, #153B73)' : 'var(--text-secondary, #64748b)',
+                                        boxShadow: companyTab === tab ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                                        transition: 'all 0.15s ease',
+                                    }}
+                                >
+                                    {tab}
+                                </button>
+                            ))}
+                        </div>
+                    }
+                >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '11px', maxHeight: '380px', overflowY: 'auto', paddingRight: '4px' }}>
+                        {companyTab === 'semua' && filteredCompanies.length > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '9px', color: 'var(--text-secondary, #64748b)', paddingBottom: '2px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.blue, borderRadius: '2px' }} />
+                                    <span>PTO</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.amber, borderRadius: '2px' }} />
+                                    <span>TTT</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.purple, borderRadius: '2px' }} />
+                                    <span>HR</span>
+                                </div>
+                            </div>
+                        )}
+                        {filteredCompanies.length === 0 ? (
+                            <div style={{ height: '180px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '12px' }}>
+                                Tidak ada data observasi perusahaan
+                            </div>
+                        ) : (
+                            filteredCompanies.slice(0, 10).map((comp, idx) => {
+                                const isAll = companyTab === 'semua';
+                                const total = comp.total || ((comp.pto || 0) + (comp.ttt || 0) + (comp.hr || 0)) || 1;
+                                const tabVal = isAll ? comp.total : (comp[companyTab] || 0);
+
+                                const maxTabVal = isAll ? (filteredCompanies[0]?.total || 1) : (filteredCompanies[0]?.[companyTab] || 1);
+                                const singlePct = maxTabVal > 0 ? Math.min(100, Math.round((tabVal / maxTabVal) * 100)) : 0;
+
+                                const ptoWidth = Math.round(((comp.pto || 0) / total) * 100);
+                                const tttWidth = Math.round(((comp.ttt || 0) / total) * 100);
+                                const hrWidth = Math.max(0, 100 - ptoWidth - tttWidth);
+
+                                const tabColor = companyTab === 'pto' ? THEME.blue : companyTab === 'ttt' ? THEME.amber : THEME.purple;
+
+                                return (
+                                    <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px' }}>
+                                            <span style={{ color: 'var(--text-primary, #0f172a)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '75%' }} title={comp.name}>
+                                                {idx + 1}. {comp.name}
+                                            </span>
+                                            <span style={{ color: isAll ? 'var(--primary, #153B73)' : tabColor, fontWeight: 800 }}>
+                                                {formatNumber(tabVal)}
+                                                {!isAll && (
+                                                    <span style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 500, marginLeft: '3px' }}>
+                                                        / {comp.total}
+                                                    </span>
+                                                )}
+                                            </span>
+                                        </div>
+                                        {isAll ? (
+                                            /* Stacked Progress Bar: PTO (Blue), TTT (Amber), HR (Purple) */
+                                            <div style={{ width: '100%', height: '7px', borderRadius: '4px', backgroundColor: '#f1f5f9', display: 'flex', overflow: 'hidden' }}>
+                                                <div style={{ width: `${ptoWidth}%`, backgroundColor: THEME.blue }} title={`PTO: ${comp.pto || 0}`} />
+                                                <div style={{ width: `${tttWidth}%`, backgroundColor: THEME.amber }} title={`TTT: ${comp.ttt || 0}`} />
+                                                <div style={{ width: `${hrWidth}%`, backgroundColor: THEME.purple }} title={`HR: ${comp.hr || 0}`} />
+                                            </div>
+                                        ) : (
+                                            /* Single Progress Bar per active tab */
+                                            <div style={{ width: '100%', height: '7px', borderRadius: '4px', backgroundColor: '#f1f5f9', overflow: 'hidden' }}>
+                                                <div
+                                                    style={{
+                                                        width: `${singlePct}%`,
+                                                        height: '100%',
+                                                        backgroundColor: tabColor,
+                                                        borderRadius: '4px',
+                                                        transition: 'width 0.3s ease',
+                                                    }}
+                                                    title={`${companyTab.toUpperCase()}: ${tabVal}`}
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                </DashboardCard>
+
+                {/* Top 10 Lokasi Temuan */}
+                <DashboardCard
+                    id="card-top-locations"
+                    title="Top 10 Lokasi Temuan"
+                    subtitle={locationTab === 'semua' ? 'Area dengan akumulasi observasi terbanyak' : `Peringkat observasi ${locationTab.toUpperCase()} per lokasi`}
+                    onCapture={getCaptureHandler('card-top-locations', 'Top 10 Lokasi Temuan')}
+                    rightElement={
+                        <div style={{ display: 'flex', gap: '3px', backgroundColor: 'var(--border-color, #E2E8F0)', padding: '2px', borderRadius: '7px' }}>
+                            {['semua', 'pto', 'ttt', 'hr'].map(tab => (
+                                <button
+                                    key={tab}
+                                    type="button"
+                                    onClick={() => setLocationTab(tab)}
+                                    style={{
+                                        border: 'none',
+                                        borderRadius: '5px',
+                                        padding: '4px 8px',
+                                        fontSize: '10px',
+                                        fontWeight: 700,
+                                        textTransform: 'uppercase',
+                                        cursor: 'pointer',
+                                        backgroundColor: locationTab === tab ? '#ffffff' : 'transparent',
+                                        color: locationTab === tab ? 'var(--primary, #153B73)' : 'var(--text-secondary, #64748b)',
+                                        boxShadow: locationTab === tab ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                                        transition: 'all 0.15s ease',
+                                    }}
+                                >
+                                    {tab}
+                                </button>
+                            ))}
+                        </div>
+                    }
+                >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '11px', maxHeight: '380px', overflowY: 'auto', paddingRight: '4px' }}>
+                        {locationTab === 'semua' && filteredLocations.length > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '9px', color: 'var(--text-secondary, #64748b)', paddingBottom: '2px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.blue, borderRadius: '2px' }} />
+                                    <span>PTO</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.amber, borderRadius: '2px' }} />
+                                    <span>TTT</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.purple, borderRadius: '2px' }} />
+                                    <span>HR</span>
+                                </div>
+                            </div>
+                        )}
+                        {filteredLocations.length === 0 ? (
+                            <div style={{ height: '180px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '12px' }}>
+                                Tidak ada data observasi lokasi
+                            </div>
+                        ) : (
+                            filteredLocations.slice(0, 10).map((loc, idx) => {
+                                const isAll = locationTab === 'semua';
+                                const total = loc.total || ((loc.pto || 0) + (loc.ttt || 0) + (loc.hr || 0)) || 1;
+                                const tabVal = isAll ? loc.total : (loc[locationTab] || 0);
+
+                                const maxTabVal = isAll ? (filteredLocations[0]?.total || 1) : (filteredLocations[0]?.[locationTab] || 1);
+                                const singlePct = maxTabVal > 0 ? Math.min(100, Math.round((tabVal / maxTabVal) * 100)) : 0;
+
+                                const ptoWidth = Math.round(((loc.pto || 0) / total) * 100);
+                                const tttWidth = Math.round(((loc.ttt || 0) / total) * 100);
+                                const hrWidth = Math.max(0, 100 - ptoWidth - tttWidth);
+
+                                const tabColor = locationTab === 'pto' ? THEME.blue : locationTab === 'ttt' ? THEME.amber : THEME.purple;
+
+                                return (
+                                    <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px' }}>
+                                            <span style={{ color: 'var(--text-primary, #0f172a)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '75%' }} title={loc.name}>
+                                                {idx + 1}. {loc.name}
+                                            </span>
+                                            <span style={{ color: isAll ? 'var(--primary, #153B73)' : tabColor, fontWeight: 800 }}>
+                                                {formatNumber(tabVal)}
+                                                {!isAll && (
+                                                    <span style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 500, marginLeft: '3px' }}>
+                                                        / {loc.total}
+                                                    </span>
+                                                )}
+                                            </span>
+                                        </div>
+                                        {isAll ? (
+                                            /* Stacked Progress Bar: PTO (Blue), TTT (Amber), HR (Purple) */
+                                            <div style={{ width: '100%', height: '7px', borderRadius: '4px', backgroundColor: '#f1f5f9', display: 'flex', overflow: 'hidden' }}>
+                                                <div style={{ width: `${ptoWidth}%`, backgroundColor: THEME.blue }} title={`PTO: ${loc.pto || 0}`} />
+                                                <div style={{ width: `${tttWidth}%`, backgroundColor: THEME.amber }} title={`TTT: ${loc.ttt || 0}`} />
+                                                <div style={{ width: `${hrWidth}%`, backgroundColor: THEME.purple }} title={`HR: ${loc.hr || 0}`} />
+                                            </div>
+                                        ) : (
+                                            /* Single Progress Bar per active tab */
+                                            <div style={{ width: '100%', height: '7px', borderRadius: '4px', backgroundColor: '#f1f5f9', overflow: 'hidden' }}>
+                                                <div
+                                                    style={{
+                                                        width: `${singlePct}%`,
+                                                        height: '100%',
+                                                        backgroundColor: tabColor,
+                                                        borderRadius: '4px',
+                                                        transition: 'width 0.3s ease',
+                                                    }}
+                                                    title={`${locationTab.toUpperCase()}: ${tabVal}`}
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                </DashboardCard>
+
+                {/* Top 10 Departemen */}
+                <DashboardCard
+                    id="card-top-departments"
+                    title="Top 10 Departemen"
+                    subtitle={departmentTab === 'semua' ? 'Volume kegiatan observasi per divisi' : `Peringkat observasi ${departmentTab.toUpperCase()} per divisi`}
+                    onCapture={getCaptureHandler('card-top-departments', 'Top 10 Departemen')}
+                    rightElement={
+                        <div style={{ display: 'flex', gap: '3px', backgroundColor: 'var(--border-color, #E2E8F0)', padding: '2px', borderRadius: '7px' }}>
+                            {['semua', 'pto', 'ttt', 'hr'].map(tab => (
+                                <button
+                                    key={tab}
+                                    type="button"
+                                    onClick={() => setDepartmentTab(tab)}
+                                    style={{
+                                        border: 'none',
+                                        borderRadius: '5px',
+                                        padding: '4px 8px',
+                                        fontSize: '10px',
+                                        fontWeight: 700,
+                                        textTransform: 'uppercase',
+                                        cursor: 'pointer',
+                                        backgroundColor: departmentTab === tab ? '#ffffff' : 'transparent',
+                                        color: departmentTab === tab ? 'var(--primary, #153B73)' : 'var(--text-secondary, #64748b)',
+                                        boxShadow: departmentTab === tab ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                                        transition: 'all 0.15s ease',
+                                    }}
+                                >
+                                    {tab}
+                                </button>
+                            ))}
+                        </div>
+                    }
+                >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '11px', maxHeight: '380px', overflowY: 'auto', paddingRight: '4px' }}>
+                        {departmentTab === 'semua' && filteredDepartments.length > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '9px', color: 'var(--text-secondary, #64748b)', paddingBottom: '2px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.blue, borderRadius: '2px' }} />
+                                    <span>PTO</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.amber, borderRadius: '2px' }} />
+                                    <span>TTT</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                    <span style={{ width: '7px', height: '7px', backgroundColor: THEME.purple, borderRadius: '2px' }} />
+                                    <span>HR</span>
+                                </div>
+                            </div>
+                        )}
+                        {filteredDepartments.length === 0 ? (
+                            <div style={{ height: '180px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '12px' }}>
+                                Tidak ada data observasi departemen
+                            </div>
+                        ) : (
+                            filteredDepartments.slice(0, 10).map((dept, idx) => {
+                                const isAll = departmentTab === 'semua';
+                                const total = dept.total || ((dept.pto || 0) + (dept.ttt || 0) + (dept.hr || 0)) || 1;
+                                const tabVal = isAll ? dept.total : (dept[departmentTab] || 0);
+
+                                const maxTabVal = isAll ? (filteredDepartments[0]?.total || 1) : (filteredDepartments[0]?.[departmentTab] || 1);
+                                const singlePct = maxTabVal > 0 ? Math.min(100, Math.round((tabVal / maxTabVal) * 100)) : 0;
+
+                                const ptoWidth = Math.round(((dept.pto || 0) / total) * 100);
+                                const tttWidth = Math.round(((dept.ttt || 0) / total) * 100);
+                                const hrWidth = Math.max(0, 100 - ptoWidth - tttWidth);
+
+                                const tabColor = departmentTab === 'pto' ? THEME.blue : departmentTab === 'ttt' ? THEME.amber : THEME.purple;
+
+                                return (
+                                    <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px' }}>
+                                            <span style={{ color: 'var(--text-primary, #0f172a)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '75%' }} title={dept.name}>
+                                                {idx + 1}. {dept.name}
+                                            </span>
+                                            <span style={{ color: isAll ? 'var(--primary, #153B73)' : tabColor, fontWeight: 800 }}>
+                                                {formatNumber(tabVal)}
+                                                {!isAll && (
+                                                    <span style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 500, marginLeft: '3px' }}>
+                                                        / {dept.total}
+                                                    </span>
+                                                )}
+                                            </span>
+                                        </div>
+                                        {isAll ? (
+                                            /* Stacked Progress Bar: PTO (Blue), TTT (Amber), HR (Purple) */
+                                            <div style={{ width: '100%', height: '7px', borderRadius: '4px', backgroundColor: '#f1f5f9', display: 'flex', overflow: 'hidden' }}>
+                                                <div style={{ width: `${ptoWidth}%`, backgroundColor: THEME.blue }} title={`PTO: ${dept.pto || 0}`} />
+                                                <div style={{ width: `${tttWidth}%`, backgroundColor: THEME.amber }} title={`TTT: ${dept.ttt || 0}`} />
+                                                <div style={{ width: `${hrWidth}%`, backgroundColor: THEME.purple }} title={`HR: ${dept.hr || 0}`} />
+                                            </div>
+                                        ) : (
+                                            /* Single Progress Bar per active tab */
+                                            <div style={{ width: '100%', height: '7px', borderRadius: '4px', backgroundColor: '#f1f5f9', overflow: 'hidden' }}>
+                                                <div
+                                                    style={{
+                                                        width: `${singlePct}%`,
+                                                        height: '100%',
+                                                        backgroundColor: tabColor,
+                                                        borderRadius: '4px',
+                                                        transition: 'width 0.3s ease',
+                                                    }}
+                                                    title={`${departmentTab.toUpperCase()}: ${tabVal}`}
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                </DashboardCard>
+            </div>
+
+            {/* ── ROW 4: TOP 10 PERSONEL & TINGKAT RISIKO ───────────────── */}
+            <div
+                style={{
+                    display: 'grid',
+                    gridTemplateColumns: isMobile ? '1fr' : '1.3fr 1fr',
+                    gap: '16px',
+                    marginBottom: '24px',
+                }}
+            >
+                {/* Top 10 Personel */}
+                <DashboardCard
+                    id="card-top-personnel"
+                    title="Top 10 Personel"
+                    subtitle="Pelapor & observer lapangan paling aktif"
+                    onCapture={getCaptureHandler('card-top-personnel', 'Top 10 Personel')}
+                    rightElement={
+                        <div style={{ display: 'flex', gap: '3px', backgroundColor: 'var(--border-color, #E2E8F0)', padding: '2px', borderRadius: '7px' }}>
+                            {['semua', 'pto', 'ttt', 'hr'].map(tab => (
+                                <button
+                                    key={tab}
+                                    type="button"
+                                    onClick={() => setPersonnelTab(tab)}
+                                    style={{
+                                        border: 'none',
+                                        borderRadius: '5px',
+                                        padding: '4px 8px',
+                                        fontSize: '10px',
+                                        fontWeight: 700,
+                                        textTransform: 'uppercase',
+                                        cursor: 'pointer',
+                                        backgroundColor: personnelTab === tab ? '#ffffff' : 'transparent',
+                                        color: personnelTab === tab ? 'var(--primary, #153B73)' : 'var(--text-secondary, #64748b)',
+                                        boxShadow: personnelTab === tab ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                                        transition: 'all 0.15s ease',
+                                    }}
+                                >
+                                    {tab}
+                                </button>
+                            ))}
+                        </div>
+                    }
+                    noPadding
+                >
+                    <div style={{ overflow: 'auto', maxHeight: '220px' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                            <thead style={{ position: 'sticky', top: 0, zIndex: 1 }}>
+                                <tr style={{ borderBottom: '1px solid var(--border-color, #e2e8f0)', backgroundColor: '#f8fafc', color: 'var(--text-secondary, #64748b)', fontSize: '10px', textTransform: 'uppercase' }}>
+                                    <th style={{ padding: '8px 12px', width: '32px' }}>#</th>
+                                    <th style={{ padding: '8px 12px' }}>Nama Personel</th>
+                                    <th style={{ padding: '8px 12px' }}>Departemen</th>
+                                    <th style={{ padding: '8px 12px', textAlign: 'right' }}>{personnelTab === 'semua' ? 'Total' : personnelTab.toUpperCase()}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {filteredPersonnel.map((p, idx) => {
+                                    const rank = idx + 1;
+                                    return (
+                                        <tr
+                                            key={idx}
+                                            style={{
+                                                borderBottom: '1px solid #f1f5f9',
+                                                backgroundColor: idx % 2 === 0 ? '#ffffff' : '#fafafa',
+                                            }}
+                                        >
+                                            <td style={{ padding: '7px 12px' }}>
+                                                {rank <= 3 ? (
+                                                    <span
+                                                        style={{
+                                                            width: '18px',
+                                                            height: '18px',
+                                                            borderRadius: '50%',
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'center',
+                                                            fontSize: '10px',
+                                                            fontWeight: 800,
+                                                            backgroundColor: rank === 1 ? '#fef3c7' : rank === 2 ? '#f1f5f9' : '#ffedd5',
+                                                            color: rank === 1 ? '#b45309' : rank === 2 ? '#475569' : '#c2410c',
+                                                            border: `1px solid ${rank === 1 ? '#fde68a' : rank === 2 ? '#cbd5e1' : '#fed7aa'}`,
+                                                        }}
+                                                    >
+                                                        {rank}
+                                                    </span>
+                                                ) : (
+                                                    <span style={{ color: '#94a3b8', fontSize: '11px', fontWeight: 600 }}>{rank}</span>
+                                                )}
+                                            </td>
+                                            <td style={{ padding: '7px 12px' }}>
+                                                <div style={{ fontWeight: 700, color: 'var(--text-primary, #0f172a)', fontSize: '11px' }}>{p.name}</div>
+                                                <div style={{ fontSize: '10px', color: 'var(--text-secondary, #64748b)' }}>{p.company}</div>
+                                            </td>
+                                            <td style={{ padding: '7px 12px', color: 'var(--text-secondary, #64748b)', fontSize: '11px' }}>
+                                                {p.department}
+                                            </td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right' }}>
+                                                <span style={{ fontWeight: 800, color: 'var(--primary, #153B73)', fontSize: '12px' }}>
+                                                    {formatNumber(personnelTab === 'semua' ? p.total : (p[personnelTab] ?? 0))}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </DashboardCard>
+
+                {/* Tingkat Risiko */}
+                <DashboardCard
+                    id="card-risk-levels"
+                    title="Tingkat Risiko Temuan"
+                    subtitle={riskTab === 'semua' ? 'Distribusi temuan bahaya berdasarkan potensi risiko' : `Tingkat risiko temuan observasi ${riskTab.toUpperCase()}`}
+                    onCapture={getCaptureHandler('card-risk-levels', 'Tingkat Risiko Temuan')}
+                    rightElement={
+                        <div style={{ display: 'flex', gap: '3px', backgroundColor: 'var(--border-color, #E2E8F0)', padding: '2px', borderRadius: '7px' }}>
+                            {['semua', 'pto', 'ttt', 'hr'].map(tab => (
+                                <button
+                                    key={tab}
+                                    type="button"
+                                    onClick={() => setRiskTab(tab)}
+                                    style={{
+                                        border: 'none',
+                                        borderRadius: '5px',
+                                        padding: '4px 8px',
+                                        fontSize: '10px',
+                                        fontWeight: 700,
+                                        textTransform: 'uppercase',
+                                        cursor: 'pointer',
+                                        backgroundColor: riskTab === tab ? '#ffffff' : 'transparent',
+                                        color: riskTab === tab ? 'var(--primary, #153B73)' : 'var(--text-secondary, #64748b)',
+                                        boxShadow: riskTab === tab ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                                        transition: 'all 0.15s ease',
+                                    }}
+                                >
+                                    {tab}
+                                </button>
+                            ))}
+                        </div>
+                    }
+                >
+                    <div style={{ height: '220px', position: 'relative' }}>
+                        <Bar data={riskLevelsData} options={riskBarOptions} />
+                    </div>
+                </DashboardCard>
+            </div>
+
+            {/* ── ROW 5: TOP 10 JENIS KTA & TOP 10 JENIS TTA ─────────────── */}
+            <div
+                style={{
+                    display: 'grid',
+                    gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr',
+                    gap: '16px',
+                    marginBottom: '24px',
+                }}
+            >
+                {/* Top 10 Jenis KTA */}
+                <DashboardCard
+                    id="card-top-kta"
+                    title="Top 10 Jenis KTA"
+                    subtitle="Jenis Kondisi Tidak Aman paling sering dilaporkan"
+                    onCapture={getCaptureHandler('card-top-kta', 'Top 10 Jenis KTA')}
+                >
+                    <div style={{ height: '220px', position: 'relative' }}>
+                        {(overview.top_kta || []).length === 0 ? (
+                            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '12px' }}>
+                                Tidak ada data temuan KTA
+                            </div>
+                        ) : (
+                            <Bar data={topKtaData} options={horizontalBarOptions} />
+                        )}
+                    </div>
+                </DashboardCard>
+
+                {/* Top 10 Jenis TTA */}
+                <DashboardCard
+                    id="card-top-tta"
+                    title="Top 10 Jenis TTA"
+                    subtitle="Jenis Tindakan Tidak Aman paling sering diamati"
+                    onCapture={getCaptureHandler('card-top-tta', 'Top 10 Jenis TTA')}
+                >
+                    <div style={{ height: '220px', position: 'relative' }}>
+                        {(overview.top_tta || []).length === 0 ? (
+                            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: '12px' }}>
+                                Tidak ada data temuan TTA
+                            </div>
+                        ) : (
+                            <Bar data={topTtaData} options={horizontalBarOptions} />
+                        )}
+                    </div>
+                </DashboardCard>
+            </div>
+            </div>
+
+            {/* Modal Dialog Capture JPG Dashboard */}
+            {userCanCapture && (
+                <DashboardCaptureModal
+                    isOpen={captureModalOpen}
+                    onClose={() => setCaptureModalOpen(false)}
+                />
+            )}
+
+        </FieldLeadershipLayout>
+    );
+}

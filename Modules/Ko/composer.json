@@ -1,0 +1,30 @@
+{
+    "name": "nwidart/ko",
+    "description": "",
+    "authors": [
+        {
+            "name": "Nicolas Widart",
+            "email": "demo.user1@example.com"
+        }
+    ],
+    "extra": {
+        "laravel": {
+            "providers": [],
+            "aliases": {
+
+            }
+        }
+    },
+    "autoload": {
+        "psr-4": {
+            "Modules\\Ko\\": "",
+            "Modules\\Ko\\Database\\Factories\\": "database/factories/",
+            "Modules\\Ko\\Database\\Seeders\\": "database/seeders/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Modules\\Ko\\Tests\\": "tests/"
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+    "name": "Audit",
+    "alias": "audit",
+    "description": "Audit SMKP/SMK3/ISO45001/ISO9001/ISO14001 — port dari newaims Modules/Audit (Livewire) ke aimsv3 (Inertia + API). Lihat docs/audit-aimsv3-parity.md",
+    "keywords": [],
+    "priority": 0,
+    "providers": [
+        "Modules\\Audit\\App\\Providers\\AuditServiceProvider"
+    ],
+    "files": []
+}

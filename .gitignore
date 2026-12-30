@@ -1,0 +1,58 @@
+/.phpunit.cache
+node_modules/
+/public/build
+/public/hot
+/public/storage
+/storage/*.key
+/vendor
+.env
+.env.backup
+.env.production
+.phpunit.result.cache
+Homestead.json
+Homestead.yaml
+auth.json
+npm-debug.log
+yarn-error.log
+/.fleet
+/.idea
+/.vscode
+/agent
+/scratch
+/.agents
+/.kilo
+/.kilocode
+/.gemini
+/skills
+/commands
+/docs
+/docs/*
+/.claude
+/.claude-plugin
+
+# Dump/backup database (berisi data user & hash password)
+backup_*.sql
+dump-new_aims-*.sql
+new_aims_*.sql
+
+# Instruksi agent lokal
+AGENTS.md
+CLAUDE.md
+
+# Dokumen kerja (UAT checklist, dll.) & arsip
+*.xlsx
+*.docx
+*.zip
+# Template aplikasi tetap di-track
+!public/templates/*.xlsx
+
+# Script lokal
+/scripts
+.DS_Store
+__pycache__/
+
+# Module documentation & review docs
+Modules/DocumentSystem/docs/
+Modules/FieldLeadership/docs/
+Modules/Pica/docs/
+
